@@ -1,0 +1,75 @@
+services:
+  app:
+    image: ${APP_IMAGE:-crud-lab:local}
+    build: .
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8003:8000"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    environment:
+      DB_HOST: db
+      DB_NAME: crud
+      DB_USER: crud_app
+      DB_PASSWORD_FILE: /run/secrets/app_db_password
+      OTEL_SERVICE_NAME: crud-api
+      OTEL_EXPORTER_OTLP_PROTOCOL: http/protobuf
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_ENDPOINT:-http://host.docker.internal:4318}
+      OTEL_TRACES_EXPORTER: ${OTEL_EXPORTER:-none}
+      OTEL_METRICS_EXPORTER: ${OTEL_EXPORTER:-none}
+      OTEL_LOGS_EXPORTER: ${OTEL_EXPORTER:-none}
+      OTEL_PYTHON_LOG_AUTO_INSTRUMENTATION: "true"
+      OTEL_PYTHON_FASTAPI_EXCLUDED_URLS: health
+      OTEL_RESOURCE_ATTRIBUTES: deployment.environment.name=lab
+    secrets:
+      - app_db_password
+    depends_on:
+      db:
+        condition: service_healthy
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=32m
+    mem_limit: 384m
+    pids_limit: 128
+    networks:
+      - frontend
+      - database
+  db:
+    image: postgres:17
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_DB: postgres
+      POSTGRES_PASSWORD_FILE: /run/secrets/postgres_admin_password
+    secrets:
+      - postgres_admin_password
+      - app_db_password
+    volumes:
+      - db_data:/var/lib/postgresql/data
+      - ./db/init-app.sh:/docker-entrypoint-initdb.d/10-init-app.sh:ro
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres", "-d", "postgres"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 15s
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 384m
+    networks:
+      - database
+secrets:
+  app_db_password:
+    file: ./secrets/app_db_password
+  postgres_admin_password:
+    file: ./secrets/postgres_admin_password
+volumes:
+  db_data:
+networks:
+  frontend:
+  database:
+    internal: true
