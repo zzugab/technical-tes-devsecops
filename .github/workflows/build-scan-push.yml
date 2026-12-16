@@ -27,7 +27,7 @@ jobs:
         run: |
           docker build --pull --tag "$APP_IMAGE" .
           mkdir -p reports/resolved
-          docker run --rm --entrypoint pip "$APP_IMAGE" freeze --all > reports/resolved/requirements.txt
+          docker run --rm --entrypoint python "$APP_IMAGE" -c 'from importlib.metadata import distributions; print("\n".join(sorted({d.metadata["Name"] + "==" + d.version for d in distributions()})))' > reports/resolved/requirements.txt
           docker save --output "$RUNNER_TEMP/app.tar" "$APP_IMAGE"
       - name: Integration test - CRUD and PostgreSQL
         run: |
@@ -62,9 +62,22 @@ jobs:
       - name: Container Image Scanning - Trivy
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: |
+          scan_rc=0
           docker run --rm -v "$RUNNER_TEMP/app.tar:/image.tar:ro" -v "$PWD/reports:/reports" "$TRIVY_IMAGE" \
             image --input /image.tar --scanners vuln --severity HIGH,CRITICAL --exit-code 1 \
-            --format json --output /reports/trivy-image.json
+            --format json --output /reports/trivy-image.json || scan_rc=$?
+          if [ -s reports/trivy-image.json ]; then
+            {
+              echo '### Container image scan (HIGH/CRITICAL)'
+              echo '| CVE | Package | Installed | Fixed | Severity |'
+              echo '| --- | --- | --- | --- | --- |'
+              jq -r '.Results[]? | .Vulnerabilities[]? | [ .VulnerabilityID, .PkgName, .InstalledVersion, (.FixedVersion // "unavailable"), .Severity ] | "| " + join(" | ") + " |"' reports/trivy-image.json
+            } | tee -a "$GITHUB_STEP_SUMMARY"
+          else
+            echo "Trivy did not produce a report." >&2
+            exit 1
+          fi
+          exit "$scan_rc"
       - name: Save security reports
         if: always()
         uses: actions/upload-artifact@v4
