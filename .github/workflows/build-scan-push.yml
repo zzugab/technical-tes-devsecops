@@ -3,21 +3,23 @@ on:
   pull_request:
     branches: [production]
     types: [opened, synchronize, reopened, ready_for_review]
+  push:
+    branches: [production]
 permissions:
   contents: read
 concurrency:
-  group: crud-pr-${{ github.event.pull_request.number }}
+  group: crud-${{ github.event_name == 'push' && 'production' || format('pr-{0}', github.event.pull_request.number) }}
   cancel-in-progress: true
 jobs:
   build-scan:
-    if: github.head_ref == 'development' && github.event.pull_request.head.repo.full_name == github.repository
+    if: (github.event_name == 'push' && github.ref == 'refs/heads/production') || (github.event_name == 'pull_request' && github.head_ref == 'development' && github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 35
     env:
       APP_IMAGE: crud-lab:ci
       TRIVY_IMAGE: aquasec/trivy:0.77.0
     steps:
-      - name: Checkout PR merge result
+      - name: Checkout revision under test
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
@@ -98,7 +100,7 @@ jobs:
         run: docker compose down --volumes --remove-orphans
   push:
     needs: build-scan
-    if: github.head_ref == 'development' && github.event.pull_request.head.repo.full_name == github.repository
+    if: (github.event_name == 'push' && github.ref == 'refs/heads/production') || (github.event_name == 'pull_request' && github.head_ref == 'development' && github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -110,19 +112,30 @@ jobs:
         with:
           name: scanned-image-arm64
           path: ${{ runner.temp }}/image
-      - name: PUSH - GHCR PR candidate
+      - name: PUSH - GHCR candidate or production release
         env:
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GHCR_USER: ${{ github.actor }}
           REPO: ${{ github.repository }}
+          EVENT_NAME: ${{ github.event_name }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
           COMMIT: ${{ github.sha }}
         run: |
           set -euo pipefail
           docker load --input "$RUNNER_TEMP/image/app.tar"
-          target="ghcr.io/${REPO,,}:pr-${PR_NUMBER}-${COMMIT:0:12}"
+          registry="ghcr.io/${REPO,,}"
+          if [[ "$EVENT_NAME" == "push" ]]; then
+            target="${registry}:production-${COMMIT}"
+          else
+            target="${registry}:pr-${PR_NUMBER}-${COMMIT:0:12}"
+          fi
           printf '%s' "$GHCR_TOKEN" | docker login ghcr.io --username "$GHCR_USER" --password-stdin
           trap 'docker logout ghcr.io >/dev/null 2>&1 || true' EXIT
           docker tag crud-lab:ci "$target"
           docker push "$target"
           echo "Published $target" >> "$GITHUB_STEP_SUMMARY"
+          if [[ "$EVENT_NAME" == "push" ]]; then
+            docker tag crud-lab:ci "${registry}:production"
+            docker push "${registry}:production"
+            echo "Updated production alias: ${registry}:production" >> "$GITHUB_STEP_SUMMARY"
+          fi
