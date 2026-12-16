@@ -1,0 +1,15 @@
+services:
+  app:
+    environment:
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://collector:4318
+      OTEL_TRACES_EXPORTER: otlp
+      OTEL_METRICS_EXPORTER: otlp
+      OTEL_LOGS_EXPORTER: otlp
+    networks:
+      - frontend
+      - database
+      - telemetry
+networks:
+  telemetry:
+    external: true
+    name: devsecops-telemetry
